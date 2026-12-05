@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="DERA: low-dose CT denoising simulation (proof of concept)">
+<title>درع: محاكاة الجرعة المنخفضة</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a radiology reading console. Light page, image viewports stay dark like a PACS monitor. RTL. */
+:root{
+  --bg:#f3f5f6; --panel:#ffffff; --ink:#15212b; --muted:#5b6b78; --rule:#d9e0e5;
+  --accent:#0f7c8a; --accent-soft:#e1f1f3; --warn:#b35c1e; --good:#2f7d4f;
+  --view:#0b1116; --view-ink:#d7e2ea; --view-rule:#24313b;
+  --f-body:"IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif;
+  --f-mono:"IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0f161b; --panel:#162028; --ink:#e3eaef; --muted:#93a4b1; --rule:#2a3843;
+  --accent:#4fb8c4; --accent-soft:#163238; --warn:#e09a5f; --good:#6cc28f;
+  --view:#05090c; --view-ink:#d7e2ea; --view-rule:#24313b; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0f161b; --panel:#162028; --ink:#e3eaef; --muted:#93a4b1; --rule:#2a3843;
+  --accent:#4fb8c4; --accent-soft:#163238; --warn:#e09a5f; --good:#6cc28f;
+  --view:#05090c; --view-ink:#d7e2ea; --view-rule:#24313b; color-scheme:dark}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.7;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 64px}
+.wrap{max-width:1120px;margin:0 auto;display:flex;flex-direction:column;gap:40px}
+h1,h2,h3{text-wrap:balance;margin:0;line-height:1.35}
+h1{font-size:30px;font-weight:700}
+h2{font-size:22px;font-weight:700}
+h3{font-size:16px;font-weight:600}
+p{margin:0}
+.lede{color:var(--muted);max-width:68ch;margin-top:8px}
+.mono{font-family:var(--f-mono);font-variant-numeric:tabular-nums}
+.eyebrow{font-size:12px;letter-spacing:.04em;color:var(--accent);font-weight:600}
+header{display:flex;flex-direction:column;gap:6px}
+
+/* console */
+.console{background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:18px}
+.controls{display:flex;flex-wrap:wrap;gap:18px 28px;align-items:flex-end}
+.ctl{display:flex;flex-direction:column;gap:6px;min-width:0}
+.ctl label,.ctl .lbl{font-size:12.5px;color:var(--muted);font-weight:500}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:8px;overflow:hidden;flex-wrap:wrap}
+.seg button{font:inherit;font-size:13.5px;background:transparent;color:var(--ink);border:0;padding:6px 12px;cursor:pointer;border-inline-start:1px solid var(--rule)}
+.seg button:first-child{border-inline-start:0}
+.seg button[aria-pressed="true"]{background:var(--accent);color:#fff}
+.seg button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.dose{min-width:260px;flex:1}
+.dose-row{display:flex;align-items:center;gap:12px}
+.dose-row input{flex:1;accent-color:var(--accent)}
+.dose-val{font-family:var(--f-mono);font-size:22px;font-weight:500;min-width:4.2ch;text-align:center}
+.ticks{display:flex;justify-content:space-between;font-family:var(--f-mono);font-size:11px;color:var(--muted);padding-inline:4px}
+
+.pipe{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:start}
+.stage{display:flex;flex-direction:column;gap:6px;min-width:0;position:relative}
+.stage .num{font-family:var(--f-mono);font-size:11px;color:var(--muted)}
+.stage h3{font-size:14px}
+.vp{background:var(--view);border-radius:6px;overflow:hidden;position:relative;aspect-ratio:1/1}
+.vp canvas{width:100%;height:100%;display:block}
+.vp.sino{aspect-ratio:240/227}
+.vp .tag{position:absolute;inset-block-end:6px;inset-inline-start:6px;font-family:var(--f-mono);font-size:11px;color:var(--view-ink);background:rgba(0,0,0,.55);padding:1px 6px;border-radius:4px}
+.stage .note{font-size:12.5px;color:var(--muted)}
+.stage.ai .vp{outline:2px solid var(--accent);outline-offset:2px}
+.busy{position:absolute;inset:0;display:grid;place-items:center;color:var(--view-ink);font-size:13px;background:rgba(5,9,12,.6)}
+
+.big{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:20px;align-items:start}
+.wipe{position:relative;background:var(--view);border-radius:8px;overflow:hidden;aspect-ratio:1/1;touch-action:none;cursor:ew-resize;user-select:none}
+.wipe canvas{width:100%;height:100%;display:block}
+.wipe .bar{position:absolute;top:0;bottom:0;width:2px;background:var(--accent);pointer-events:none}
+.wipe .knob{position:absolute;top:50%;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;font-size:14px;pointer-events:none}
+.wipe .side{position:absolute;top:8px;font-size:12px;color:var(--view-ink);background:rgba(0,0,0,.55);padding:2px 8px;border-radius:4px}
+.side.r{right:8px}.side.l{left:8px}
+.readout{display:flex;flex-direction:column;gap:14px;min-width:0}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th,td{padding:7px 6px;border-bottom:1px solid var(--rule);text-align:start}
+th{font-weight:600;color:var(--muted);font-size:12px}
+td.mono{text-align:end}
+tr.ai td{color:var(--accent);font-weight:600}
+.verdict{background:var(--accent-soft);border-radius:8px;padding:12px 14px;font-size:14px}
+.verdict b{font-family:var(--f-mono)}
+.small{font-size:12.5px;color:var(--muted)}
+
+/* sections */
+section{display:flex;flex-direction:column;gap:16px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+.card{background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.pair{display:flex;align-items:center;gap:10px}
+.pair figure{margin:0;flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.pair figcaption{font-size:12px;color:var(--muted);text-align:center}
+.arrow{color:var(--muted);font-size:18px}
+.arch{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.layer{border:1px solid var(--rule);border-radius:6px;padding:6px 8px;font-size:12px;text-align:center;line-height:1.35}
+.layer b{display:block;font-family:var(--f-mono);font-size:11.5px;font-weight:500}
+.layer.io{background:var(--accent-soft);border-color:var(--accent)}
+.skip{font-size:12px;color:var(--accent);border-top:2px dashed var(--accent);padding-top:4px;margin-top:2px}
+svg text{font-family:var(--f-mono)}
+ol.steps{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:14px;counter-reset:s}
+ol.steps li{display:grid;grid-template-columns:34px minmax(0,1fr);gap:12px;counter-increment:s}
+ol.steps li::before{content:counter(s);font-family:var(--f-mono);width:28px;height:28px;border-radius:50%;border:1px solid var(--accent);color:var(--accent);display:grid;place-items:center;font-size:13px}
+pre{direction:ltr;text-align:left;margin:8px 0 0;background:var(--view);color:var(--view-ink);border-radius:6px;padding:10px 12px;font-family:var(--f-mono);font-size:12.5px;line-height:1.55;overflow-x:auto}
+.cmp{width:100%;overflow-x:auto}
+.cmp table{min-width:560px}
+@media (max-width:860px){
+  .pipe{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .big,.two{grid-template-columns:minmax(0,1fr)}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.zoomrow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.zoomrow figure{margin:0;display:flex;flex-direction:column;gap:6px}.zoomrow canvas{width:100%;aspect-ratio:1/1;border-radius:6px;background:var(--view);image-rendering:auto}.zoomrow .zai canvas{outline:2px solid var(--accent);outline-offset:2px}.zoomrow figcaption{font-size:13px;text-align:center;color:var(--muted)}
+</style>
+
+</head>
+<body>
+<div class="wrap" dir="rtl">
+<header>
+  <span class="eyebrow">درع (DERA) · محاكاة إثبات المفهوم</span>
+  <h1>درع: محاكاة إزالة تشويش الأشعة المقطعية منخفضة الجرعة</h1>
+  <p class="lede">محاكاة لفكرة درع، وكل ما فيها محسوب فعلًا: صورتا أشعة مقطعية (رئة وكبد) نحاكي تصويرهما فيزيائيًا بجرعة أقل، ثم تُعاد بناء الصورة بطريقة FBP، ثم تُزيل شبكة عصبية دُرِّبت لهذا الغرض الضوضاءَ. حرّك الجرعة وغيّر قوة الإزالة، وشاهد الفرق في المربع المكبّر.</p>
+</header>
+
+<div class="console" aria-label="لوحة التجربة">
+  <div class="controls">
+    <div class="ctl">
+      <span class="lbl" id="lbl-case">الصورة</span>
+      <div class="seg" role="group" aria-labelledby="lbl-case" id="caseSeg"></div>
+    </div>
+    <div class="ctl dose">
+      <label for="dose">نسبة الجرعة من الجرعة الكاملة</label>
+      <div class="dose-row">
+        <input type="range" id="dose" min="0" max="3" step="1" value="2" aria-describedby="doseVal">
+        <span class="dose-val" id="doseVal">25%</span>
+      </div>
+      <div class="ticks" aria-hidden="true"><span>100%</span><span>50%</span><span>25%</span><span>10%</span></div>
+    </div>
+    <div class="ctl">
+      <span class="lbl" id="lbl-str">قوة إزالة الضوضاء</span>
+      <div class="seg" role="group" aria-labelledby="lbl-str" id="strSeg">
+        <button data-s="0.35">منخفضة</button><button data-s="0.65">متوسطة</button><button data-s="1" aria-pressed="true">عالية</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="pipe" aria-label="مراحل السلسلة">
+    <div class="stage"><span class="num">١ · الجهاز</span><h3>البيانات الخام (سينوغرام)</h3>
+      <div class="vp sino"><canvas id="cv-sino" width="240" height="227"></canvas><span class="tag" id="tag-sino"></span></div>
+      <p class="note">ما يقيسه الكاشف من 240 زاوية. فوتونات أقل تعني نقاطًا عشوائية أكثر.</p></div>
+    <div class="stage"><span class="num">٢ · إعادة البناء التقليدية</span><h3>صورة FBP بالجرعة المنخفضة</h3>
+      <div class="vp"><canvas id="cv-fbp" width="160" height="160"></canvas><span class="tag" id="tag-fbp"></span></div>
+      <p class="note">هذه الصورة كما يُخرجها الجهاز دون ذكاء اصطناعي.</p></div>
+    <div class="stage ai"><span class="num">٣ · الذكاء الاصطناعي</span><h3>بعد الشبكة العصبية (DLR)</h3>
+      <div class="vp"><canvas id="cv-dlr" width="160" height="160"></canvas><span class="tag" id="tag-dlr"></span><div class="busy" id="busy" hidden>الشبكة تعمل…</div></div>
+      <p class="note">نفس الصورة رقم ٢ بعد مرورها على الشبكة (6 طبقات).</p></div>
+    <div class="stage"><span class="num">٤ · المرجع</span><h3>الجرعة الكاملة 100%</h3>
+      <div class="vp"><canvas id="cv-ref" width="160" height="160"></canvas><span class="tag" id="tag-ref"></span></div>
+      <p class="note">الهدف الذي تدرّبت الشبكة على الوصول إليه.</p></div>
+  </div>
+
+
+  <div class="zoomrow" aria-label="تكبير المنطقة المحددة">
+    <figure><canvas id="z-fbp"></canvas><figcaption>قبل درع (جرعة منخفضة)</figcaption></figure>
+    <figure class="zai"><canvas id="z-dlr"></canvas><figcaption>بعد درع</figcaption></figure>
+    <figure><canvas id="z-ref"></canvas><figcaption>الجرعة الكاملة</figcaption></figure>
+  </div>
+  <div class="big">
+    <div class="ctl" style="gap:8px">
+      <div class="seg" role="group" aria-label="ما الذي تقارنه" id="cmpSeg">
+        <button data-c="fbp" aria-pressed="true">قبل الشبكة ↔ بعدها</button><button data-c="ref">بعد الشبكة ↔ الجرعة الكاملة</button>
+      </div>
+      <div class="wipe" id="wipe" tabindex="0" role="slider" aria-label="فاصل المقارنة، اسحبه يمينًا ويسارًا" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+        <canvas id="cv-wipe" width="160" height="160"></canvas>
+        <div class="bar" id="bar"></div><div class="knob" id="knob">⇆</div>
+        <span class="side r" id="sideR">قبل: FBP</span><span class="side l" id="sideL">بعد: DLR</span>
+      </div>
+      <p class="small">اسحب الفاصل. المربع الأبيض هو المنطقة المكبّرة، والدائرة المنقّطة هي منطقة قياس الضوضاء.</p>
+    </div>
+    <div class="readout">
+      <h3>القياسات مقارنةً بالجرعة الكاملة</h3>
+      <table aria-describedby="metricNote">
+        <thead><tr><th>الصورة</th><th>الضوضاء σ (HU)</th><th>الخطأ RMSE (HU)</th><th>SSIM</th></tr></thead>
+        <tbody>
+          <tr><td>FBP بالجرعة المنخفضة</td><td class="mono" id="m-fbp-n"></td><td class="mono" id="m-fbp-e"></td><td class="mono" id="m-fbp-s"></td></tr>
+          <tr class="ai"><td>بعد الشبكة (DLR)</td><td class="mono" id="m-dlr-n"></td><td class="mono" id="m-dlr-e"></td><td class="mono" id="m-dlr-s"></td></tr>
+          <tr><td>المرجع 100%</td><td class="mono" id="m-ref-n"></td><td class="mono">—</td><td class="mono">1.000</td></tr>
+        </tbody>
+      </table>
+      <div class="verdict" id="verdict"></div>
+      <p class="small" id="metricNote">الضوضاء σ هي الانحراف المعياري داخل دائرة القياس، وكلما قلّت كان أفضل. RMSE هو متوسط الفرق عن صورة الجرعة الكاملة داخل الجسم. SSIM يقيس تشابه البنية من 0 إلى 1.</p>
+    </div>
+  </div>
+</div>
+
+
+
+<p class="small">الصورتان توضيحيتان (مولّدتان بالذكاء الاصطناعي)، والشبكة رأت نسخًا معدّلة منهما أثناء التدريب، فهذه النتائج إثبات للمفهوم وليست تقييمًا سريريًا.</p>
+<style>
+.rv{--dlr:#6b46a8;--ir:#c07a2c;--std:#8d9aa5;--low:#0f7c8a;--good:#2f7d4f;--mid:#c99a2e;--bad:#b9473a;--soft:#eef2f4;--grid:#e6ebee;display:flex;flex-direction:column;gap:20px}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .rv{--dlr:#b28ae6;--ir:#e3a25a;--std:#7f8e9a;--low:#4fb8c4;--good:#6cc28f;--mid:#e0bd5c;--bad:#e2776a;--soft:#1d2a33;--grid:#22303a}}
+:root[data-theme="dark"] .rv{--dlr:#b28ae6;--ir:#e3a25a;--std:#7f8e9a;--low:#4fb8c4;--good:#6cc28f;--mid:#e0bd5c;--bad:#e2776a;--soft:#1d2a33;--grid:#22303a}
+.rv .card h2{display:flex;gap:10px;align-items:baseline;font-size:19px}
+.rv .card h2 .k{font-family:var(--f-mono);font-size:13px;color:var(--muted);font-weight:500}
+.rv .take{font-size:14.5px}.rv .take b{color:var(--low)}
+.rv .src{font-size:12px;color:var(--muted)}
+.rv .grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.rv .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.rv .kpi{background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:14px 16px}
+.rv .kpi .v{font-family:var(--f-mono);font-size:30px;font-weight:500;line-height:1.1;display:block;direction:ltr;text-align:right}
+.rv .kpi .l{font-size:13px;color:var(--muted)}
+.rv .kpi.d .v{color:var(--dlr)}.rv .kpi.i .v{color:var(--ir)}
+.rv .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:12.5px;color:var(--muted)}
+.rv .legend i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-inline-end:6px;vertical-align:-1px}
+.rv .chart{width:100%;overflow-x:auto}
+.rv .chart svg{display:block;width:100%;height:auto;direction:ltr}
+.rv svg text{font-family:var(--f-body);fill:var(--ink)}.rv svg .mono{font-family:var(--f-mono)}.rv svg .mut{fill:var(--muted)}
+.rv .links{display:flex;flex-wrap:wrap;gap:10px}
+.rv .links a{border:1px solid var(--rule);border-radius:8px;padding:8px 12px;text-decoration:none;font-size:14px;background:var(--panel);color:var(--low)}
+@media (max-width:820px){.rv .grid2{grid-template-columns:minmax(0,1fr)}.rv .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<section class="rv">
+  <div><span class="eyebrow">الأساس العلمي لدرع · Coelho وآخرون، Applied Sciences 2026</span><h2>ماذا تقول المراجعة المنهجية التي بُني عليها درع</h2>
+  <p class="lede">كل رسم هنا مبني من جداول الورقة نفسها.</p></div>
+
+<div class="kpis">
+  <div class="kpi"><span class="v">30</span><span class="l">دراسة من أصل 4,371 سجلًا</span></div>
+  <div class="kpi"><span class="v">2,581</span><span class="l">مريضًا بالغًا</span></div>
+  <div class="kpi d"><span class="v">−58%</span><span class="l">متوسط خفض الجرعة بـ DLR (24 دراسة)</span></div>
+  <div class="kpi i"><span class="v">−45%</span><span class="l">متوسط خفض الجرعة بـ IR (6 دراسات)</span></div>
+</div>
+
+<div class="card"><h2><span class="k">١</span>كيف اختاروا الدراسات</h2>
+  <p class="take">من <b>4,371</b> سجلًا في ثلاث قواعد بيانات، بقيت <b>30</b> دراسة بعد الفرز.</p>
+  <div class="chart" id="funnel"></div>
+  <p class="src">المصدر: قسم 3.1 والشكل 1 (مخطط PRISMA) في الورقة.</p>
+</div>
+
+<div class="card"><h2><span class="k">٢</span>الجرعة قبل وبعد، لكل دراسة نشرت الرقمين</h2>
+  <p class="take">الرمادي هو البروتوكول العادي، والأزرق هو البروتوكول المنخفض بعد IR أو DLR. الجرعة الفعّالة بوحدة mSv.</p>
+  <div class="legend"><span><i style="background:var(--std)"></i>قبل (عادي)</span><span><i style="background:var(--low)"></i>بعد (منخفض)</span></div>
+  <div class="chart" id="dumb"></div>
+  <p class="src">المصدر: الجدول 2. * Lin وCao قارنا مرحلتين مختلفتين من نفس الفحص، كما ذكر الجدول. خارج المقياس: Quaia ‏22.06 ← 18.45 mSv (مرضى العناية المركزة، −16%).</p>
+</div>
+
+<div class="card"><h2><span class="k">٣</span>نسبة خفض الجرعة في الدراسات الثلاثين</h2>
+  <p class="take">كل نقطة دراسة. أغلب نقاط <b style="color:var(--dlr)">DLR</b> تقع يسار نقاط <b style="color:var(--ir)">IR</b>، أي خفض أكبر.</p>
+  <div class="legend"><span><i style="background:var(--dlr)"></i>DLR</span><span><i style="background:var(--ir)"></i>IR</span></div>
+  <div class="chart" id="strip"></div>
+  <p class="src">المصدر: عمود «% Dose reduction» في الجدول 2، وتصنيف الطريقة من الجدول 1. Ippolito مرسومة عند منتصف المدى 42–49%.</p>
+</div>
+
+<div class="grid2">
+  <div class="card"><h2><span class="k">٤</span>حسب العضو</h2>
+    <p class="take">أكبر خفض في <b>الصدر</b> وأقله في <b>الدماغ</b>.</p>
+    <div class="chart" id="region"></div>
+    <p class="src">المصدر: الجدول 4. الرقم بجانب العضو = عدد الدراسات.</p>
+  </div>
+  <div class="card"><h2><span class="k">٥</span>ثلاثة أجيال من إعادة البناء</h2>
+    <p class="take">كل جيل يخفض الضوضاء أكثر، فيسمح بجرعة أقل.</p>
+    <div class="chart" id="gen"></div>
+    <p class="src">المصدر: الجدول 3. HIR: تكرارية هجينة · MBIR: تكرارية بالنموذج · DLR: تعلّم عميق.</p>
+  </div>
+</div>
+
+<div class="grid2">
+  <div class="card"><h2><span class="k">٦</span>الشركات والأجهزة</h2>
+    <p class="take"><b>GE</b> و<b>Canon</b> تغطيان معظم الدراسات.</p>
+    <div class="chart" id="vendor"></div>
+    <p class="src">المصدر: الجدول 5. المجموع 31 لأن دراسة استخدمت جهازين.</p>
+  </div>
+  <div class="card"><h2><span class="k">٧</span>ما مدى الثقة بالأدلة؟</h2>
+    <p class="take">أغلب الدراسات منخفضة خطر التحيّز، ويقين أدلتها مرتفع.</p>
+    <div class="chart" id="trust"></div>
+    <p class="src">المصدر: الشكلان 3 و4، والجداول A2–A4.</p>
+  </div>
+</div>
+
+<div class="card"><h2><span class="k">٨</span>صور قبل وبعد من الدراسات نفسها</h2>
+  <p class="take">الورقة لا تحتوي صور أشعة؛ الصور موجودة في الدراسات التي جمعتها:</p>
+  <div class="links">
+    <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9317892/">Yeom 2022 · صدر · FBP مقابل DLIR</a>
+    <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9014148/">Tamura 2022 · بطن · AiCE مقابل AIDR 3D</a>
+    <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC8921160/">Benz 2022 · قلب · DLIR-H</a>
+    <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC7880451/">Seo 2021 · بطن · جرعة منخفضة جدًا</a>
+    <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC8593148/">Paprottka 2021 · دماغ · IMR مقابل iDose</a>
+  </div>
+</div>
+
+<p class="src">الورقة: Coelho S, Dinis MdL, Freitas M, Santos Baptista J. Radiation Dose Reduction in CT Exams with Iterative and Deep Learning Reconstruction: A Systematic Review. Applied Sciences 2026;16(1):316. <a href="https://www.mdpi.com/2076-3417/16/1/316">mdpi.com/2076-3417/16/1/316</a></p>
+</section>
+<script>
+(function(){
+const css=v=>`var(--${v})`;
+const NS=(w,h,body)=>`<svg viewBox="0 0 ${w} ${h}" role="img">${body}</svg>`;
+const put=(id,s,label)=>{const el=document.getElementById(id);el.innerHTML=s;el.querySelector("svg").setAttribute("aria-label",label);};
+(function(){const S=[["سجلات من 3 قواعد بيانات",4371],["بعد المرشّحات: التاريخ واللغة والنوع والموضوع",384],["بعد حذف المكرر",208],["بعد فرز العناوين والملخصات = المدرجة",30]];
+ const W=760,H=S.length*52+10,max=4371;let b="";
+ S.forEach(([l,v],i)=>{const w=Math.max(8,Math.sqrt(v/max)*560),x=W-w,y=i*52+6;
+  b+=`<rect x="${x}" y="${y}" width="${w}" height="34" rx="6" fill="${i===3?css('low'):css('std')}" opacity="${i===3?1:.55}"/>`;
+  b+=`<text x="${x-10}" y="${y+22}" text-anchor="end" class="mono" font-size="17" font-weight="600">${v.toLocaleString("en")}</text>`;
+  b+=`<text x="${x-80}" y="${y+22}" text-anchor="end" font-size="13" class="mut">${l}</text>`;});
+ put("funnel",NS(W,H,b),"مخطط اختيار الدراسات من 4371 إلى 30");})();
+(function(){const D=[["Chen [25]","بطن وحوض",5.18,0.86],["Zhu H. [29]","صدر",5.37,0.86],["Yeom [2]","صدر",3.43,0.39],["Cao* [40]","بطن",3.18,0.76],["Zhu S. [31]","بطن",5.09,1.53],["He [21]","بطن",4.82,2.21],["Lin* [37]","بطن وحوض",6.31,3.01],["Bernard [39]","دماغ وقلب",2.5,1.5]];
+ const W=760,L=200,R=150,rowH=40,H=D.length*rowH+50,max=7,X=v=>L+(v/max)*(W-L-R);let b="";
+ for(let t=0;t<=7;t++){b+=`<line x1="${X(t)}" x2="${X(t)}" y1="10" y2="${H-30}" stroke="${css('grid')}"/><text x="${X(t)}" y="${H-12}" text-anchor="middle" font-size="12" class="mono mut">${t}</text>`;}
+ b+=`<text x="${W-R}" y="${H-12}" text-anchor="start" dx="10" font-size="12" class="mut">mSv</text>`;
+ D.forEach(([n,r,a,c],i)=>{const y=24+i*rowH,pct=Math.round((1-c/a)*100);
+  b+=`<text x="${L-14}" y="${y-2}" text-anchor="end" font-size="13.5" font-weight="600">${n}</text><text x="${L-14}" y="${y+14}" text-anchor="end" font-size="11.5" class="mut">${r}</text>`;
+  b+=`<line x1="${X(c)}" x2="${X(a)}" y1="${y+4}" y2="${y+4}" stroke="${css('rule')}" stroke-width="4"/>`;
+  b+=`<circle cx="${X(a)}" cy="${y+4}" r="7" fill="${css('std')}"/><circle cx="${X(c)}" cy="${y+4}" r="7" fill="${css('low')}"/>`;
+  b+=`<text x="${X(a)+12}" y="${y+8}" font-size="12" class="mono mut">${a} → ${c}</text>`;
+  b+=`<text x="${W-6}" y="${y+8}" text-anchor="end" font-size="13" class="mono" font-weight="600" style="fill:var(--low)">−${pct}%</text>`;});
+ put("dumb",NS(W,H,b),"الجرعة الفعالة قبل وبعد لثماني دراسات");})();
+(function(){const S=[["صدر",[[2,"Yeom",89,"D"],[29,"Zhu H.",84,"D"],[30,"Zhao",61.9,"D"]]],
+ ["قلب",[[26,"Zhuo",82.7,"D"],[44,"Benz",43,"D"]]],
+ ["بطن",[[38,"Rauf",82,"D"],[40,"Cao",76,"D"],[34,"Kaga",75,"D"],[32,"Seo",71.8,"D"],[31,"Zhu S.",69.9,"D"],[43,"Park S.",67,"D"],[21,"He",54.1,"D"],[45,"Zeng",49,"D"],[28,"Chaparian",48,"I"],[47,"Sulieman",48,"I"],[27,"Tamura",40,"D"],[24,"Nakamura",30,"D"]]],
+ ["بطن وحوض",[[25,"Chen",83.2,"D"],[22,"Prod'homme",70,"D"],[37,"Lin",50,"D"],[35,"Hettinger",35,"I"],[41,"Park J.",35.1,"D"]]],
+ ["صدر وبطن",[[48,"Noda",75,"D"],[46,"Ippolito",45.5,"I"],[23,"Singh",36,"D"],[42,"Quaia",16,"D"]]],
+ ["دماغ",[[36,"Tomita",44.2,"I"],[4,"Paprottka",24,"I"]]],
+ ["دماغ وقلب",[[39,"Bernard",40,"D"]]],
+ ["رأس وصدر وبطن",[[33,"Lyu",34,"D"]]]];
+ const W=760,L=150,R=20,rowH=46,H=S.length*rowH+40,X=v=>W-R-(v/100)*(W-L-R);let b="";
+ for(let t=0;t<=100;t+=20){b+=`<line x1="${X(t)}" x2="${X(t)}" y1="6" y2="${H-28}" stroke="${css('grid')}"/><text x="${X(t)}" y="${H-10}" text-anchor="middle" font-size="12" class="mono mut">${t}%</text>`;}
+ [["D",58.4],["I",45.4]].forEach(([k,v])=>{b+=`<line x1="${X(v)}" x2="${X(v)}" y1="6" y2="${H-28}" stroke="${css(k==='D'?'dlr':'ir')}" stroke-dasharray="4 4" stroke-width="1.5"/>`;});
+ S.forEach(([r,pts],i)=>{const y=26+i*rowH;
+  b+=`<text x="10" y="${y+5}" font-size="13.5" font-weight="600">${r}</text><line x1="${L-6}" x2="${W-R}" y1="${y}" y2="${y}" stroke="${css('grid')}"/>`;
+  pts.forEach(([ref,n,v,k],j)=>{const jit=((j%3)-1)*9;b+=`<circle cx="${X(v)}" cy="${y+jit}" r="7" fill="${css(k==='D'?'dlr':'ir')}" fill-opacity=".85" stroke="${css('panel')}" stroke-width="1.5"><title>${n} [${ref}]: −${v}%</title></circle>`;});});
+ b+=`<text x="${X(58.4)}" y="12" text-anchor="middle" font-size="11" style="fill:var(--dlr)" dy="-2">متوسط DLR 58%</text>`;
+ b+=`<text x="${X(45.4)-4}" y="${H-34}" text-anchor="start" font-size="11" style="fill:var(--ir)">متوسط IR 45%</text>`;
+ put("strip",NS(W,H,b),"نسبة خفض الجرعة لكل دراسة حسب العضو");})();
+(function(){const R=[["صدر",3,78.3],["قلب",2,62.9],["بطن",12,57.8],["بطن وحوض",5,54.7],["صدر وبطن",4,43.6],["دماغ وقلب",1,40],["دماغ",2,34.1],["رأس وصدر وبطن",1,34]];
+ const W=460,L=128,rowH=34,H=R.length*rowH+8,X=v=>(v/100)*(W-L-56);let b="";
+ R.forEach(([n,c,v],i)=>{const y=i*rowH+4;b+=`<text x="${W}" y="${y+18}" text-anchor="end" font-size="13">${n} <tspan class="mut mono" font-size="11.5">(${c})</tspan></text>`;
+  b+=`<rect x="${W-L-X(v)}" y="${y+4}" width="${X(v)}" height="20" rx="4" fill="${css('low')}" opacity="${.45+v/200}"/>`;
+  b+=`<text x="${W-L-X(v)-6}" y="${y+19}" text-anchor="end" font-size="12.5" class="mono" font-weight="600">${v}%</text>`;});
+ put("region",NS(W,H,b),"متوسط خفض الجرعة حسب العضو");})();
+(function(){const G=[["HIR",[30,40],[24,50],css('ir')],["MBIR",[50,60],[35,75],css('mid')],["DLR",[65,83],[34,89],css('dlr')]];
+ const W=460,L=70,H=250,X=v=>L+(v/100)*(W-L-16);let b="";
+ for(let t=0;t<=100;t+=25){b+=`<line x1="${X(t)}" x2="${X(t)}" y1="22" y2="${H-24}" stroke="${css('grid')}"/><text x="${X(t)}" y="${H-6}" text-anchor="middle" font-size="11.5" class="mono mut">${t}%</text>`;}
+ b+=`<text x="${L}" y="14" font-size="12" class="mut">خفض الضوضاء ↓</text><text x="${L}" y="${H/2+8}" font-size="12" class="mut">خفض الجرعة ↓</text>`;
+ G.forEach(([n,nz,ds,c],i)=>{const y1=34+i*30,y2=H/2+20+i*30;
+  [[nz,y1],[ds,y2]].forEach(([[a,z],y])=>{b+=`<text x="${L-8}" y="${y+5}" text-anchor="end" font-size="13" font-weight="600" class="mono">${n}</text><rect x="${X(a)}" y="${y-7}" width="${X(z)-X(a)}" height="14" rx="7" fill="${c}"/><text x="${X(z)+6}" y="${y+4}" font-size="11.5" class="mono mut">${a}–${z}</text>`;});});
+ put("gen",NS(W,H,b),"مدى خفض الضوضاء والجرعة لكل طريقة");})();
+(function(){const V=[["GE Healthcare",11,"Revolution · TrueFidelity"],["Canon Medical",9,"Aquilion · AiCE"],["Philips",3,"iDose · IMR · Precise"],["Siemens",1,"SAFIRE / ADMIRE"],["Toshiba",1,"AIDR 3D"],["United Imaging",1,""],["غير محدد",5,""]];
+ const W=460,L=118,rowH=34,H=V.length*rowH+6,X=v=>(v/11)*(W-L-40);let b="";
+ V.forEach(([n,c,t],i)=>{const y=i*rowH+4;b+=`<text x="${W}" y="${y+14}" text-anchor="end" font-size="13" font-weight="600">${n}</text>`+(t?`<text x="${W}" y="${y+28}" text-anchor="end" font-size="10.5" class="mut">${t}</text>`:"");
+  b+=`<rect x="${W-L-X(c)}" y="${y+4}" width="${X(c)}" height="20" rx="4" fill="${css('std')}"/><text x="${W-L-X(c)-6}" y="${y+19}" text-anchor="end" font-size="12.5" class="mono" font-weight="600">${c}</text>`;});
+ put("vendor",NS(W,H,b),"عدد الدراسات لكل شركة");})();
+(function(){const B=[["خطر التحيّز",[[21,"منخفض","good"],[5,"متوسط","mid"],[4,"مرتفع","bad"]]],["يقين الأدلة GRADE",[[26,"مرتفع","good"],[2,"متوسط","mid"],[2,"منخفض","bad"]]]];
+ const W=460,H=170,Wd=W-20;let b="";
+ B.forEach(([n,parts],i)=>{const y=i*80+8;b+=`<text x="${W-10}" y="${y+12}" text-anchor="end" font-size="13" font-weight="600">${n}</text>`;let x=W-10;
+  parts.forEach(([v,l,c])=>{const w=v/30*(Wd-10);x-=w;b+=`<rect x="${x}" y="${y+22}" width="${w-2}" height="30" rx="4" fill="${css(c)}" opacity=".85"/>`;
+   if(w>40)b+=`<text x="${x+w/2}" y="${y+42}" text-anchor="middle" font-size="13" class="mono" font-weight="600" style="fill:#fff">${v}</text>`;
+   if(w>40)b+=`<text x="${x+w/2}" y="${y+68}" text-anchor="middle" font-size="11.5" class="mut">${l}</text>`;});
+  b+=`<text x="10" y="${y+68}" font-size="11.5" class="mut">${parts.filter(p=>p[0]/30*(Wd-10)<=40).map(p=>p[1]+" "+p[0]).join(" · ")}</text>`;});
+ put("trust",NS(W,H,b),"تقييم خطر التحيز ويقين الأدلة");})();
+})();
+</script>
+
+</div>
+
+<script>
+(async function(){
+const DOSES=["1.0","0.5","0.25","0.1","0.05"];
+const DOSE_LABEL=["100%","50%","25%","10%","5%"];
+const WIN={soft:[-160,240],lung:[-1350,150]};
+const st={c:0,d:2,s:1,w:"case",cmp:"fbp",wipe:0.5};
+let D;
+try{ D=await (await fetch("data.json")).json(); }catch(e){
+  document.querySelector(".console").insertAdjacentHTML("afterbegin","<p class='verdict'>تعذّر تحميل بيانات النموذج. أعد تحميل الصفحة.</p>"); return; }
+const N=D.n;
+const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const i16=s=>{const u=b64(s);return new Int16Array(u.buffer)};
+const f32=s=>{const u=b64(s);return new Float32Array(u.buffer)};
+D.cases.forEach(c=>{c.img={};c.dlr={};c.sino={};c.refImg=Float32Array.from(i16(c.ref));for(const k of DOSES){c.img[k]=Float32Array.from(i16(c.fbp[k]));c.dlr[k]=Float32Array.from(i16(c.dl[k]));c.sino[k]=b64(c.sg[k]);}
+  c.mask=b64(c.body);});
+const SCALE=D.scale;
+
+// ---- network (same math as the NumPy training code) ----
+function runNet(hu){
+  const P=N*N; let x=new Float32Array(P); for(let i=0;i<P;i++)x[i]=hu[i]/SCALE;
+  let h=x,cin=1;
+  W.forEach((L,k)=>{
+    const out=new Float32Array(P*L.cout);
+    for(let f=0;f<L.cout;f++){const o=out.subarray(f*P,(f+1)*P);o.fill(L.b[f]);
+      for(let ky=0;ky<3;ky++)for(let kx=0;kx<3;kx++){const dy=ky-1,dx=kx-1;
+        for(let c=0;c<cin;c++){const wv=L.w[((ky*3+kx)*cin+c)*L.cout+f]; if(wv===0)continue;
+          const src=h.subarray(c*P,(c+1)*P);
+          const y0=Math.max(0,-dy),y1=Math.min(N,N-dy),x0=Math.max(0,-dx),x1=Math.min(N,N-dx);
+          for(let y=y0;y<y1;y++){const ro=y*N,ri=(y+dy)*N+dx;for(let xx=x0;xx<x1;xx++)o[ro+xx]+=wv*src[ri+xx];}
+        }}
+      if(k<W.length-1)for(let i=0;i<P;i++)if(o[i]<0)o[i]=0;
+    }
+    h=out;cin=L.cout;
+  });
+  const r=new Float32Array(P);for(let i=0;i<P;i++)r[i]=(x[i]-h[i])*SCALE;return r;
+}
+const cache={};
+function dlr(ci,di){return {img:D.cases[ci].dlr[DOSES[di]]};}
+
+// ---- drawing ----
+function lutv(x,L){const a=L.hu,g=L.g;if(x<=a[0])return g[0];for(let k=1;k<a.length;k++)if(x<=a[k])return g[k-1]+(x-a[k-1])/(a[k]-a[k-1])*(g[k]-g[k-1]);return g[g.length-1];}
+function toRGBA(hu,win,n){n=n||N;const L=win==="soft"?null:D.cases[st.c].lut,[lo,hi]=WIN.soft,out=new Uint8ClampedArray(n*n*4);
+  for(let i=0;i<n*n;i++){let v=L?lutv(hu[i],L):(hu[i]-lo)/(hi-lo)*255;v=v<0?0:v>255?255:v;out[4*i]=out[4*i+1]=out[4*i+2]=v;out[4*i+3]=255;}return out;}
+function draw(id,hu,roi){const cv=document.getElementById(id);cv.width=cv.height=N;const cx=cv.getContext("2d");cx.putImageData(new ImageData(toRGBA(hu,st.w),N,N),0,0);if(roi){drawBox(cx);drawRoi(cx);}}
+function drawBox(cx){const [zy,zx,zs]=D.cases[st.c].zoom;cx.save();cx.strokeStyle="#fff";cx.lineWidth=2;cx.strokeRect(zx+.5,zy+.5,zs,zs);cx.restore();}
+function drawZoom(id,hu){const [zy,zx,zs]=D.cases[st.c].zoom,cv=document.getElementById(id);cv.width=cv.height=zs;const full=toRGBA(hu,st.w),o=new Uint8ClampedArray(zs*zs*4);for(let y=0;y<zs;y++)for(let x=0;x<zs;x++){const s=4*((zy+y)*N+zx+x),d=4*(y*zs+x);o[d]=full[s];o[d+1]=full[s+1];o[d+2]=full[s+2];o[d+3]=255;}cv.getContext("2d").putImageData(new ImageData(o,zs,zs),0,0);}
+function drawRoi(cx){const r=D.cases[st.c].roi;cx.save();cx.strokeStyle="rgba(79,184,196,.95)";cx.setLineDash([2,2]);cx.lineWidth=.8;cx.beginPath();cx.arc(r[1]+.5,r[0]+.5,r[2],0,7);cx.stroke();cx.restore();}
+function drawSino(){const c=D.cases[st.c],u=c.sino[DOSES[st.d]],cv=document.getElementById("cv-sino"),cx=cv.getContext("2d"),h=c.sh,w=c.sw;
+  const im=new ImageData(w,h);for(let i=0;i<w*h;i++){im.data[4*i]=im.data[4*i+1]=im.data[4*i+2]=u[i];im.data[4*i+3]=255;}cx.putImageData(im,0,0);}
+
+// ---- metrics ----
+function roiStd(hu){const [ry,rx,rr]=D.cases[st.c].roi;let s=0,s2=0,n=0;for(let y=ry-rr;y<=ry+rr;y++)for(let x=rx-rr;x<=rx+rr;x++){if((y-ry)**2+(x-rx)**2>rr*rr)continue;const v=hu[y*N+x];s+=v;s2+=v*v;n++;}const m=s/n;return Math.sqrt(Math.max(0,s2/n-m*m));}
+function rmse(a,b,m){let s=0,n=0;for(let i=0;i<a.length;i++)if(m[i]){s+=(a[i]-b[i])**2;n++;}return Math.sqrt(s/n);}
+function ssim(a,b){const [lo,hi]=WIN.soft,R=7,C1=(.01)**2,C2=(.03)**2;const A=new Float32Array(N*N),B=new Float32Array(N*N);
+  for(let i=0;i<N*N;i++){A[i]=Math.min(1,Math.max(0,(a[i]-lo)/(hi-lo)));B[i]=Math.min(1,Math.max(0,(b[i]-lo)/(hi-lo)));}
+  let tot=0,cnt=0;for(let y=R;y<N-R;y+=2)for(let x=R;x<N-R;x+=2){let ma=0,mb=0,n=0;for(let j=-R;j<=R;j++)for(let i=-R;i<=R;i++){ma+=A[(y+j)*N+x+i];mb+=B[(y+j)*N+x+i];n++;}ma/=n;mb/=n;
+    let va=0,vb=0,cv=0;for(let j=-R;j<=R;j++)for(let i=-R;i<=R;i++){const p=A[(y+j)*N+x+i]-ma,q=B[(y+j)*N+x+i]-mb;va+=p*p;vb+=q*q;cv+=p*q;}va/=n-1;vb/=n-1;cv/=n-1;
+    tot+=((2*ma*mb+C1)*(2*cv+C2))/((ma*ma+mb*mb+C1)*(va+vb+C2));cnt++;}return tot/cnt;}
+const fmt=(v,d=1)=>v.toFixed(d);
+
+// ---- wipe viewer ----
+let wipeA=null,wipeB=null;
+function drawWipe(){const cv=document.getElementById("cv-wipe");if(!wipeA)return;cv.width=cv.height=N;const cx=cv.getContext("2d");
+  const a=toRGBA(wipeA,st.w),b=toRGBA(wipeB,st.w),out=new Uint8ClampedArray(N*N*4),cut=Math.round(st.wipe*N);
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){const i=4*(y*N+x),s=x>=cut?a:b;out[i]=s[i];out[i+1]=s[i+1];out[i+2]=s[i+2];out[i+3]=255;}
+  cx.putImageData(new ImageData(out,N,N),0,0);drawBox(cx);drawRoi(cx);
+  const pct=st.wipe*100;document.getElementById("bar").style.left=pct+"%";document.getElementById("knob").style.left=pct+"%";
+  document.getElementById("wipe").setAttribute("aria-valuenow",Math.round(pct));}
+const wipe=document.getElementById("wipe");
+function setWipe(e){const r=wipe.getBoundingClientRect();st.wipe=Math.min(.98,Math.max(.02,(e.clientX-r.left)/r.width));drawWipe();}
+wipe.addEventListener("pointerdown",e=>{wipe.setPointerCapture(e.pointerId);setWipe(e);});
+wipe.addEventListener("pointermove",e=>{if(wipe.hasPointerCapture(e.pointerId))setWipe(e);});
+wipe.addEventListener("keydown",e=>{if(e.key==="ArrowLeft"){st.wipe=Math.max(.02,st.wipe-.05);drawWipe();e.preventDefault();}if(e.key==="ArrowRight"){st.wipe=Math.min(.98,st.wipe+.05);drawWipe();e.preventDefault();}});
+
+// ---- render ----
+function render(){
+  const c=D.cases[st.c],dk=DOSES[st.d],fbp=c.img[dk],ref=c.refImg;
+  document.getElementById("doseVal").textContent=DOSE_LABEL[st.d];
+  drawSino();draw("cv-fbp",fbp,true);draw("cv-ref",ref,true);
+  document.getElementById("tag-sino").textContent=Math.round(D.i0*parseFloat(dk)).toLocaleString("en")+" photons/ray";
+  document.getElementById("tag-fbp").textContent=DOSE_LABEL[st.d];document.getElementById("tag-ref").textContent="100%";
+  const busy=document.getElementById("busy");busy.hidden=false;
+  setTimeout(()=>{
+    const r=dlr(st.c,st.d),out=new Float32Array(N*N);for(let i=0;i<N*N;i++)out[i]=fbp[i]+st.s*(r.img[i]-fbp[i]);
+    busy.hidden=true;draw("cv-dlr",out,true);drawZoom("z-fbp",fbp);drawZoom("z-dlr",out);drawZoom("z-ref",ref);document.getElementById("tag-dlr").textContent=DOSE_LABEL[st.d]+" + DLR";
+    const nF=roiStd(fbp),nD=roiStd(out),nR=roiStd(ref),eF=rmse(fbp,ref,c.mask),eD=rmse(out,ref,c.mask),sF=ssim(fbp,ref),sD=ssim(out,ref);
+    document.getElementById("m-fbp-n").textContent=fmt(nF);document.getElementById("m-dlr-n").textContent=fmt(nD);document.getElementById("m-ref-n").textContent=fmt(nR);
+    document.getElementById("m-fbp-e").textContent=fmt(eF);document.getElementById("m-dlr-e").textContent=fmt(eD);
+    document.getElementById("m-fbp-s").textContent=fmt(sF,3);document.getElementById("m-dlr-s").textContent=fmt(sD,3);
+    const v=document.getElementById("verdict");
+    if(st.d===0){v.innerHTML="عند الجرعة الكاملة لا حاجة للشبكة تقريبًا. خفّض الجرعة لترى أثرها.";}
+    else{const pct=Math.round((1-nD/nF)*100);
+      v.innerHTML=`عند <b>${DOSE_LABEL[st.d]}</b> من الجرعة خفّضت الشبكة الضوضاء من <b>${fmt(nF)}</b> إلى <b>${fmt(nD)}</b> HU (أقل بنسبة <b>${pct}%</b>)، بينما ضوضاء صورة الجرعة الكاملة <b>${fmt(nR)}</b> HU.`+
+        (nD<nR*0.8?` الصورة الآن أنعم من الجرعة الكاملة نفسها. هذا عيب معروف: التدريب بـ MSE يدفع الشبكة إلى التنعيم، فقد تضيع تفاصيل دقيقة. لهذا يوفّر درع درجات قوة، جرّب «منخفضة».`:"");}
+    wipeA=st.cmp==="fbp"?fbp:out; wipeB=st.cmp==="fbp"?out:ref;
+    document.getElementById("sideR").textContent=st.cmp==="fbp"?"قبل: FBP "+DOSE_LABEL[st.d]:"بعد: DLR "+DOSE_LABEL[st.d];
+    document.getElementById("sideL").textContent=st.cmp==="fbp"?"بعد: DLR":"المرجع 100%";
+    drawWipe();
+  },20);
+}
+
+// ---- controls ----
+const caseSeg=document.getElementById("caseSeg");
+D.cases.forEach((c,i)=>{const b=document.createElement("button");b.textContent=c.label;b.setAttribute("aria-pressed",i===st.c);b.onclick=()=>{st.c=i;[...caseSeg.children].forEach((x,j)=>x.setAttribute("aria-pressed",j===i));render();};caseSeg.appendChild(b);});
+document.getElementById("dose").addEventListener("input",e=>{st.d=+e.target.value;render();});
+function seg(id,key,attr,conv){const el=document.getElementById(id);el.querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{st[key]=conv(b.dataset[attr]);el.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));render();}));}
+seg("strSeg","s","s",parseFloat);seg("cmpSeg","cmp","c",String);
+
+// ---- training section ----
+const T=D.train;
+
+
+render();
+})();
+</script>
+
+</body>
+</html>

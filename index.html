@@ -174,7 +174,7 @@ pre{direction:ltr;text-align:left;margin:8px 0 0;background:var(--view);color:va
         <div class="bar" id="bar"></div><div class="knob" id="knob">⇆</div>
         <span class="side r before" id="sideR">قبل درع</span><span class="side l after" id="sideL">بعد درع</span>
       </div>
-      <p class="small">المربع الأبيض هو المنطقة المكبّرة فوق، والدائرة المنقّطة هي منطقة قياس التشويش.</p>
+      
     </div>
     <div class="readout">
       <h3>القياسات مقارنةً بالجرعة الكاملة</h3>
@@ -424,7 +424,7 @@ let wipeA=null,wipeB=null;
 function drawWipe(){const cv=document.getElementById("cv-wipe");if(!wipeA)return;cv.width=cv.height=N;const cx=cv.getContext("2d");
   const a=toRGBA(wipeA,st.w),b=toRGBA(wipeB,st.w),out=new Uint8ClampedArray(N*N*4),cut=Math.round(st.wipe*N);
   for(let y=0;y<N;y++)for(let x=0;x<N;x++){const i=4*(y*N+x),s=x>=cut?a:b;out[i]=s[i];out[i+1]=s[i+1];out[i+2]=s[i+2];out[i+3]=255;}
-  cx.putImageData(new ImageData(out,N,N),0,0);drawBox(cx);drawRoi(cx);
+  cx.putImageData(new ImageData(out,N,N),0,0);
   const pct=st.wipe*100;document.getElementById("bar").style.left=pct+"%";document.getElementById("knob").style.left=pct+"%";
   document.getElementById("wipe").setAttribute("aria-valuenow",Math.round(pct));}
 const wipe=document.getElementById("wipe");
